@@ -115,6 +115,12 @@ Only one panel ever runs, however many sessions you open.
 
 ---
 
+## Figures
+
+When Claude reads an image or PDF, its card shows a figure count. Click it to see the last 30 figures, newest first. Each entry shows the file name and parent folder. Choose one to open it in its default macOS app.
+
+---
+
 ## Tab colours
 
 Every Terminal tab running Claude Code gets its own background colour when the session starts. No two open tabs share a colour, and each card in the panel matches its tab. When the session ends, the tab goes back to its original colours.

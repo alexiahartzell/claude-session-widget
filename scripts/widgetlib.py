@@ -277,6 +277,28 @@ def should_reveal_panel(new_attention, hidden, path=None, now=None):
     return bool(new_attention and hidden and not banners_muted(path, now))
 
 
+# ---- figures ----
+
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".pdf", ".tif", ".tiff")
+
+
+def is_image_path(path):
+    return isinstance(path, str) and path.lower().endswith(IMAGE_EXTS)
+
+
+def remember_image(images, path, now=None):
+    """Keep the last 30 figures, most recently read first, without changing the input."""
+    path = os.path.abspath(os.path.expanduser(path))
+    out = [{"path": path, "t": time.time() if now is None else now}]
+    out.extend(dict(image) for image in (images or []) if image["path"] != path)
+    return out[:30]
+
+
+def images_text(images):
+    n = len(images or [])
+    return f"{n} figure{'s' if n != 1 else ''}" if n else ""
+
+
 # ---- subagents ----
 
 AGENT_TOOLS = ("Agent", "Task")

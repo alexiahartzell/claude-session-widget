@@ -86,6 +86,9 @@ def handle(payload, *, sessions_dir, tint_dir, pid, tty, notify, launch, summari
         what = armed_by(payload)
         cur = w.load_session(sessions_dir, sid) or {}
         tool, inp = payload.get("tool_name"), payload.get("tool_input") or {}
+        path = inp.get("file_path")
+        if tool == "Read" and w.is_image_path(path):
+            fields["images"] = w.remember_image(cur.get("images"), path)
         if tool in w.AGENT_TOOLS and not inp.get("run_in_background") and cur.get("agents"):
             fields["agents"] = w.agent_returned(cur["agents"], payload.get("tool_use_id"))
         if cur.get("status") == "permission":

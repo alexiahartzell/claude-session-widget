@@ -244,12 +244,35 @@ class Widget:
                 self.last_key = None        # redraw the header now
                 return
         for t in tags:
+            if t.startswith("figures:"):
+                self.drag = None
+                self.clicked_card = None
+                self.show_figures(t[8:], e)
+                return "break"
+        for t in tags:
             if t.startswith("card:"):
                 self.clicked_card = t[5:]
                 break
         else:
             self.clicked_card = None
         self.drag = (e.x_root - self.root.winfo_x(), e.y_root - self.root.winfo_y(), e.x_root, e.y_root)
+
+    def show_figures(self, sid, e):
+        """Open a figure in its default macOS app from a menu at the pointer."""
+        s = next((s for s in self.sessions if s["session_id"] == sid), None)
+        if not s:
+            return
+        menu = tk.Menu(self.root, tearoff=False)
+        for image in s.get("images") or []:
+            path = image["path"]
+            label = os.path.basename(path) + " — " + os.path.basename(os.path.dirname(path))
+            menu.add_command(label=label, command=lambda path=path: subprocess.Popen(
+                ["open", path], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, start_new_session=True))
+        try:
+            menu.tk_popup(e.x_root, e.y_root)
+        finally:
+            menu.grab_release()
 
     # ---- full title on hover ----
     # macOS sends no mouse movement to a borderless, always-on-top window until
@@ -463,7 +486,7 @@ class Widget:
             key = [self.mode, w.mute_label(w.mute_until())] + [(s["session_id"], s.get("status"), w.subtitle(s), w.display_label(s),
                                   s.get("title"), s.get("task"), s.get("activity"), s.get("color"),
                                   w.project_tag(s), w.elapsed_text(s),
-                                  w.agents_text(s.get("agents"))) for s in sessions]
+                                  w.agents_text(s.get("agents")), s.get("images")) for s in sessions]
             if key != self.last_key:
                 self.last_key = key
                 self.redraw(sessions)
@@ -576,7 +599,8 @@ class Widget:
         text_w = (pill_x2 - self.pill_w - 12) - text_x
         lines = [self.fit(w.display_label(s), self.f_label, text_w)]   # always one line
         agents = w.agents_text(s.get("agents"))
-        h = CARD_H + (LINE_H if agents else 0)
+        figures = w.images_text(s.get("images"))
+        h = CARD_H + (LINE_H if agents else 0) + (LINE_H if figures else 0)
         card_fill = "#" + w.card_fill(color, th["bg"][1:], self.mode)
         glow = rounded(c, x1 - 2, y - 2, x2 + 2, y + h + 2, RADIUS + 2,
                        fill="", outline=vivid if attention else "", width=3, tags=(tag,))
@@ -591,6 +615,10 @@ class Widget:
         if agents:
             c.create_text(text_x, ty + 3 + LINE_H, text=self.fit(agents, self.f_sub, text_w), anchor="w",
                           fill=mix(th["fg"], th["dim"], 0.35), font=self.f_sub, tags=(tag,))
+        if figures:
+            c.create_text(text_x, ty + 3 + LINE_H * (2 if agents else 1),
+                          text=figures, anchor="w", fill=vivid, font=self.f_sub,
+                          tags=(tag, "figures:" + s["session_id"]))
         self.draw_status(s, status, attention, pill_x2, y, h, vivid, card_fill, th, tag)
         if attention:
             self.pulse_items.append((glow, vivid, mix(vivid, card_fill, 0.7)))

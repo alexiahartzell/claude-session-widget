@@ -1194,3 +1194,47 @@ def test_prune_keeps_copies_installed_in_the_last_two_weeks(tmp_path):
     os.utime(root / "1.0.0", (now - 20 * 86400, now - 20 * 86400))
     assert [os.path.basename(p) for p in w.prune_old_installs(str(root), now=now)] == ["1.0.0"]
     assert sorted(os.listdir(root)) == ["2.0.0", "3.0.0", "4.0.0"]
+
+
+def test_remember_image_order_and_dedupe(tmp_path):
+    a, b = str(tmp_path / "a.png"), str(tmp_path / "b.pdf")
+    first = w.remember_image(None, a, now=0)
+    assert first == [{"path": a, "t": 0}]
+    second = w.remember_image(first, b, now=1)
+    assert second == [{"path": b, "t": 1}, {"path": a, "t": 0}]
+    third = w.remember_image(second, a, now=2)
+    assert third == [{"path": a, "t": 2}, {"path": b, "t": 1}]
+    assert second == [{"path": b, "t": 1}, {"path": a, "t": 0}]
+    assert third is not second
+
+
+def test_remember_image_absolute_path(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert w.remember_image([], "plot.png", now=1) == [
+        {"path": str(tmp_path / "plot.png"), "t": 1}]
+
+
+def test_remember_image_cap():
+    images = None
+    for i in range(35):
+        images = w.remember_image(images, f"/plots/{i}.png", now=i)
+    assert len(images) == 30
+    assert [image["t"] for image in images] == list(range(34, 4, -1))
+
+
+@pytest.mark.parametrize("ext", [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".pdf", ".tif", ".tiff"])
+def test_is_image_path(ext):
+    assert w.is_image_path("/plots/figure" + ext)
+    assert w.is_image_path("/plots/figure" + ext.upper())
+
+
+@pytest.mark.parametrize("path", [None, "", "/code/main.py", "/plots/a.png.txt", "/plots/a.png/folder"])
+def test_is_image_path_rejects_other_files(path):
+    assert not w.is_image_path(path)
+
+
+def test_images_text():
+    assert w.images_text(None) == ""
+    assert w.images_text([]) == ""
+    assert w.images_text([{"path": "/a.png", "t": 1}]) == "1 figure"
+    assert w.images_text([{"path": f"/{i}.png", "t": i} for i in range(3)]) == "3 figures"

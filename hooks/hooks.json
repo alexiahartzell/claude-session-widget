@@ -80,7 +80,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "Monitor|ScheduleWakeup|CronCreate|Agent|Task|Workflow|Bash",
+        "matcher": "Monitor|ScheduleWakeup|CronCreate|Agent|Task|Workflow|Bash|Read",
         "hooks": [
           {
             "type": "command",
