@@ -1,5 +1,5 @@
 """Pure helpers shared by the session hook and the widget. No tkinter here."""
-import ctypes, fcntl, functools, json, os, re, shutil, subprocess, tempfile, time
+import ctypes, fcntl, functools, json, math, os, re, shutil, subprocess, tempfile, time
 
 HOME = os.path.expanduser("~")
 CODE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1364,3 +1364,167 @@ def session_stats_line(day, sid):
     gets it, zeros included, so cards are easy to compare."""
     b = (day.get("by_session") or {}).get(sid) or {}
     return f"today: {_plural(b.get('prompts', 0), 'prompt')} · worked {duration_text(b.get('work_s', 0))}"
+
+
+# ---- arranging Terminal windows ----
+# The panel's arrange button tiles each session's Terminal window on the panel's
+# display and docks the panel in a strip beside them. These helpers are pure:
+# the AppleScript and the screen query live in widget.py.
+
+ARRANGE_LAYOUTS = {"grid": "Grid", "focus": "One big, the rest beside it", "columns": "Side by side"}
+ARRANGE_SIDES = ("right", "left")
+ARRANGE_GAP = 8
+FOCUS_SHARE = 0.6        # width the big window takes in the focus layout
+
+
+def arrange_settings(path=None):
+    """Saved arrange choices with defaults filled in."""
+    cfg = _config(path)
+    layout = cfg.get("arrange_layout")
+    side = cfg.get("arrange_side")
+    return {"layout": layout if layout in ARRANGE_LAYOUTS else "grid",
+            "big": cfg.get("arrange_big") or None,
+            "exclude": list(cfg.get("arrange_exclude") or []),
+            "side": side if side in ARRANGE_SIDES else "right"}
+
+
+def save_arrange(path=None, **fields):
+    """Save any of layout, big, exclude, side."""
+    _save_config_field(path, **{"arrange_" + k: v for k, v in fields.items()})
+
+
+def toggle_exclude(session_id, path=None):
+    """Leave a session out of arranging, or put it back. Returns True if now left out."""
+    ex = arrange_settings(path)["exclude"]
+    out = session_id not in ex
+    ex = ex + [session_id] if out else [x for x in ex if x != session_id]
+    save_arrange(path, exclude=ex)
+    return out
+
+
+def parse_screens(text):
+    """JXA output, one 'frame x,y,w,h,visible x,y,w,h' line per screen in Cocoa
+    coordinates (origin bottom left of the main screen, which comes first) ->
+    usable area of each screen as (x, y, w, h) with the origin top left, as Tk
+    and Terminal use. The usable area leaves out the menu bar and the Dock."""
+    rows = []
+    for line in text.strip().splitlines():
+        try:
+            nums = [float(v) for v in line.split(",")]
+        except ValueError:
+            continue
+        if len(nums) == 8:
+            rows.append(nums)
+    if not rows:
+        return []
+    main_h = rows[0][3]
+    return [(int(vx), int(main_h - vy - vh), int(vw), int(vh)) for *_, vx, vy, vw, vh in rows]
+
+
+def parse_tab_windows(text):
+    """'window id<TAB>tty' lines -> {tty: window id}."""
+    out = {}
+    for line in text.splitlines():
+        wid, _, tty = line.strip().partition("\t")
+        if wid.isdigit() and tty.startswith("/dev/"):
+            out[tty] = int(wid)
+    return out
+
+
+def pick_screen(screens, x, y):
+    """The screen holding point (x, y), else the first one."""
+    for s in screens:
+        if s[0] <= x < s[0] + s[2] and s[1] <= y < s[1] + s[3]:
+            return s
+    return screens[0] if screens else None
+
+
+def split_area(screen, panel_w, side="right", gap=ARRANGE_GAP):
+    """(area for the windows, strip for the panel), each (x, y, w, h)."""
+    x, y, wd, h = screen
+    strip = panel_w + 2 * gap
+    if side == "left":
+        return (x + strip - gap, y, wd - strip + gap, h), (x + gap, y + gap, panel_w, h - 2 * gap)
+    return (x, y, wd - strip + gap, h), (x + wd - strip + gap, y + gap, panel_w, h - 2 * gap)
+
+
+def _rows(n, area, gap):
+    """n cells in rows that fill the area; a short last row stretches across.
+    A wide area gets more columns, a tall one more rows."""
+    x, y, wd, h = area
+    if n <= 0:
+        return []
+    side = math.ceil(math.sqrt(n))
+    cols = side if wd >= h else math.ceil(n / side)
+    rows = math.ceil(n / cols)
+    ch = (h - gap * (rows - 1)) / rows
+    cells = []
+    for r in range(rows):
+        k = cols if r < rows - 1 else n - cols * (rows - 1)
+        cw = (wd - gap * (k - 1)) / k
+        for c in range(k):
+            cells.append((x + c * (cw + gap), y + r * (ch + gap), cw, ch))
+    return cells
+
+
+def layout_rects(n, area, layout="grid", gap=ARRANGE_GAP):
+    """n window rectangles inside area, as integer (left, top, right, bottom).
+    The first rectangle is the big one in the focus layout."""
+    x, y, wd, h = area
+    inner = (x + gap, y + gap, wd - 2 * gap, h - 2 * gap)
+    if n <= 0:
+        return []
+    if layout == "columns":
+        cw = (inner[2] - gap * (n - 1)) / n
+        cells = [(inner[0] + i * (cw + gap), inner[1], cw, inner[3]) for i in range(n)]
+    elif layout == "focus" and n > 1:
+        bw = inner[2] * FOCUS_SHARE
+        rest = (inner[0] + bw + gap, inner[1], inner[2] - bw - gap, inner[3])
+        cells = [(inner[0], inner[1], bw, inner[3])] + _rows(n - 1, rest, gap)
+    else:
+        cells = _rows(n, inner, gap)
+    return [(round(cx), round(cy), round(cx + cw), round(cy + ch)) for cx, cy, cw, ch in cells]
+
+
+def arrange_plan(sessions, tab_windows, settings):
+    """Which Terminal windows to tile, in slot order: the chosen big session first,
+    then the panel's order (sessions that need you are already at the top).
+    Left-out sessions and sessions with no Terminal window are skipped, and a
+    window holding several sessions as tabs gets one slot."""
+    exclude = set(settings.get("exclude") or [])
+    chosen = [s for s in sessions if s["session_id"] not in exclude]
+    big = settings.get("big")
+    chosen.sort(key=lambda s: s["session_id"] != big)      # stable: big first, rest as shown
+    windows = []
+    for s in chosen:
+        wid = tab_windows.get(s.get("tty"))
+        if wid is not None and wid not in windows:
+            windows.append(wid)
+    return windows
+
+
+def bounds_script(moves):
+    """AppleScript that restores and moves each (window id, (l, t, r, b)), then
+    brings those windows forward. Terminal sizes a window in whole character
+    cells and may round it larger than asked, so each window is measured after
+    the move and moved once more, smaller by however much it overshot. A window
+    that has closed meanwhile is skipped."""
+    lines = ['tell application "Terminal"']
+    for wid, (l, t, r, b) in moves:
+        win = f"window id {int(wid)}"
+        lines += ["try",
+                  f"set miniaturized of {win} to false",
+                  f"set bounds of {win} to {{{l}, {t}, {r}, {b}}}",
+                  f"set actual to bounds of {win}",
+                  f"set dl to (item 1 of actual) - {l}",
+                  f"set dt to (item 2 of actual) - {t}",
+                  f"set dr to (item 3 of actual) - {r}",
+                  f"set db to (item 4 of actual) - {b}",
+                  "if dl is not 0 or dt is not 0 or dr is not 0 or db is not 0 then",
+                  f"set bounds of {win} to {{{l} - dl, {t} - dt, {r} - dr, {b} - db}}",
+                  "end if",
+                  "end try"]
+    for wid, _ in reversed(moves):          # arranged windows above any others
+        lines += ["try", f"set index of window id {int(wid)} to 1", "end try"]
+    lines += ["activate", "end tell"]
+    return "\n".join(lines)

@@ -3,7 +3,7 @@
 
 Hook use: stdin JSON from Claude Code (SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop,
 Notification, SessionEnd). Always exits 0.
-CLI use:  session-state.py cmd show|hide|quit|name <text>
+CLI use:  session-state.py cmd show|hide|quit|arrange|name <text>
 """
 import json, os, subprocess, sys, time
 
@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import widgetlib as w
 
 LOG = os.path.join(w.WIDGET_DIR, "hooks.log")
-USAGE = "usage: /session-widget:widget [show | hide | quit | name <text> | summary on|off | mute [minutes] | unmute]"
+USAGE = "usage: /session-widget:widget [show | hide | quit | arrange | name <text> | summary on|off | mute [minutes] | unmute]"
 
 def armed_by(payload):
     """What a PostToolUse event leaves Claude waiting on, or None."""
@@ -204,7 +204,7 @@ def cmd(args, *, sessions_dir, widget_dir, tty, pid=None):
     if not args:
         return USAGE
     word, rest = args[0], args[1:]
-    if word in ("show", "hide", "quit"):
+    if word in ("show", "hide", "quit", "arrange"):
         os.makedirs(widget_dir, exist_ok=True)
         with open(os.path.join(widget_dir, "command"), "w") as f:
             f.write(word)

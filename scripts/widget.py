@@ -21,6 +21,27 @@ end repeat
 end repeat
 end tell
 return out'''
+# Each tab's window id and tty, for arranging windows.
+TAB_WINDOWS_SCRIPT = '''set sep to character id 9
+set out to ""
+if application "Terminal" is not running then return ""
+tell application "Terminal"
+repeat with wnd in windows
+repeat with t in tabs of wnd
+set out to out & (id of wnd) & sep & (tty of t) & linefeed
+end repeat
+end repeat
+end tell
+return out'''
+# Every screen's frame and usable area (no menu bar, no Dock), in Cocoa coordinates.
+SCREENS_JXA = '''ObjC.import("AppKit");
+var s = $.NSScreen.screens, out = [];
+for (var i = 0; i < s.count; i++) {
+  var f = s.objectAtIndex(i).frame, v = s.objectAtIndex(i).visibleFrame;
+  out.push([f.origin.x, f.origin.y, f.size.width, f.size.height,
+            v.origin.x, v.origin.y, v.size.width, v.size.height].join(","));
+}
+out.join("\\n");'''
 PULSE_MS = 600
 EMPTY_HIDE_S = 30
 W_PX = 380            # panel width
@@ -47,6 +68,19 @@ CMD_FILE = os.path.join(w.WIDGET_DIR, "command")
 
 def log(msg):
     print(f"{time.strftime('%H:%M:%S')} {msg}", flush=True)
+
+
+def osascript(script, lang=None):
+    """Run a script and return what it prints; '' if it fails."""
+    cmd = ["osascript"] + (["-l", lang] if lang else []) + ["-e", script]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+    except Exception as e:
+        log(f"osascript: {e!r}")
+        return ""
+    if out.returncode:
+        log(f"osascript: {out.stderr.strip()[:200]}")
+    return out.stdout
 
 
 def focus_tab(tty):
@@ -136,6 +170,9 @@ class Widget:
         self.drag = None
         self.placed_t = 0
         self.mode = "dark"
+        self.arranging = False
+        self.pending_anchor = None  # where arranging wants the panel, applied by tick
+        self.options_open = False   # the arrange options drawn under the header
 
         def font(size, bold=False, family="Avenir Next"):
             return tkfont.Font(family=family, size=size, weight="bold" if bold else "normal")
@@ -217,6 +254,9 @@ class Widget:
 
     def save_pos(self):
         self.anchor = (self.root.winfo_x(), self.root.winfo_y() + self.root.winfo_height())
+        self.save_anchor()
+
+    def save_anchor(self):
         try:
             os.makedirs(w.WIDGET_DIR, exist_ok=True)
             with open(STATE_FILE, "w") as f:
@@ -226,10 +266,14 @@ class Widget:
 
     # ---- mouse ----
     def on_right_click(self, e):
-        """Right-click on the mute text turns banners back on."""
-        if {"mute_label", "mute_plus", "mute_minus"} & set(self.c.gettags("current")):
+        """Right-click on the mute text turns banners back on. On the arrange
+        button it opens or closes the arrange options."""
+        tags = self.c.gettags("current")
+        if {"mute_label", "mute_plus", "mute_minus"} & set(tags):
             w.mute_banners(0)
             self.last_key = None
+        elif "arrange" in tags:
+            self.toggle_options()
         return "break"
 
     def on_click(self, e):
@@ -238,6 +282,19 @@ class Widget:
         if "close" in tags:
             self.hide()
             return
+        if "arrange" in tags:
+            self.drag = None
+            self.arrange()
+            return "break"
+        if "arrange_opts" in tags:
+            self.drag = None
+            self.toggle_options()
+            return "break"
+        for t in tags:
+            if t.startswith("opt:"):
+                self.drag = None
+                self.option_click(t)
+                return "break"
         for tag, minutes in (("mute_plus", MUTE_STEP), ("mute_minus", -MUTE_STEP)):
             if tag in tags:
                 w.add_mute(minutes)
@@ -285,8 +342,8 @@ class Widget:
             for t in self.c.gettags(item):
                 if t.startswith("card:"):
                     return t[5:]
-                if t == "stats":
-                    return "stats"
+                if t in ("stats", "arrange"):
+                    return t
         return None
 
     def poll_hover(self):
@@ -331,6 +388,10 @@ class Widget:
         if self.drag:
             return
         day = w.today_stats()
+        if card == "arrange":
+            self.show_lines(["Arrange windows", "Tile your Claude windows on this screen.",
+                             "\u25be beside it opens the options."])
+            return
         if card == "stats":
             labels = {x["session_id"]: w.display_label(x) for x in self.sessions}
             self.show_lines(w.stats_lines(w.read_stats(), labels=labels))
@@ -355,8 +416,13 @@ class Widget:
         A line starting with "## " is a section head, with a little space above."""
         th = self.theme()
         tip = tk.Toplevel(self.root)
+        tip.withdraw()
         tip.overrideredirect(True)
         tip.attributes("-topmost", True)
+        # Made on the panel's own display: a tooltip made on another display,
+        # such as a Retina laptop screen, and then moved can draw at the wrong
+        # scale there, too large and partly under the panel.
+        tip.geometry(f"+{self.root.winfo_x() - 200}+{self.root.winfo_pointery()}")
         frame = tk.Frame(tip, bg=th["outline"], padx=1, pady=1)
         frame.pack()
         body = tk.Frame(frame, bg=th["bg"], padx=10, pady=7)
@@ -374,6 +440,7 @@ class Widget:
         x, y = w.tip_position(self.root.winfo_x(), W_PX, tip.winfo_reqwidth(), tip.winfo_reqheight(),
                               self.root.winfo_pointery(), w.display_bounds())
         tip.geometry(f"+{x}+{y}")
+        tip.deiconify()
         self.tip = tip
 
     def drag_move(self, e):
@@ -416,6 +483,121 @@ class Widget:
                       fill=th["fg"] if muted else th["dim"], font=self.f_time, tags=("mute_label",))
         c.create_text(right - 2 * box - 3 * gap - mid - gap, y, text="mute banners", anchor="e",
                       fill=th["fg"] if muted else th["dim"], font=self.f_time, tags=("mute_label",))
+
+    def chip(self, x, y, text, selected, tag, th, width=None):
+        """A small capsule button with its left edge at x, centred on y. Returns its width.
+        Drawn from circles and a rectangle: a smoothed polygon looks jagged this small."""
+        cw = width or self.f_time.measure(text) + 16
+        h = 18
+        fill = mix(th["bg"], th["fg"], 0.78) if selected else mix(th["bg"], th["fg"], 0.12)
+        ink = th["bg"] if selected else th["fg"]
+        self.pill(x, y - h / 2, x + cw, y + h / 2, fill, tag)
+        self.c.create_text(x + cw / 2, y, text=text, fill=ink, font=self.f_time, tags=(tag,))
+        return cw
+
+    def draw_arrange(self, c, th, left, y):
+        """The arrange button, then a small button that opens the arrange options."""
+        word = "arranging" if self.arranging else "arrange"
+        tw = max(self.f_time.measure(t) for t in ("arrange", "arranging")) + 16
+        self.chip(left, y, word, False, "arrange", th, width=tw)
+        self.chip(left + tw + 4, y, "\u25b4" if self.options_open else "\u25be",
+                  self.options_open, "arrange_opts", th, width=22)
+
+    LAYOUT_WORDS = {"grid": "grid", "focus": "big + rest", "columns": "side by side"}
+
+    def draw_options(self, y, sessions, th):
+        """The arrange options, drawn inside the panel under the header.
+        Every chip applies at once and arranges again. Returns the new y."""
+        c, st = self.c, w.arrange_settings()
+        x0, chips_x, row = PAD + 8, PAD + 72, 26
+        c.create_text(x0, y + row / 2, text="layout", anchor="w", fill=th["dim"], font=self.f_time)
+        x = chips_x
+        for key, word in self.LAYOUT_WORDS.items():
+            x += self.chip(x, y + row / 2, word, st["layout"] == key, f"opt:layout:{key}", th) + 6
+        y += row
+        c.create_text(x0, y + row / 2, text="panel", anchor="w", fill=th["dim"], font=self.f_time)
+        x = chips_x
+        for side in w.ARRANGE_SIDES:
+            x += self.chip(x, y + row / 2, side, st["side"] == side, f"opt:side:{side}", th) + 6
+        y += row + 4
+        big_w = self.f_time.measure("big") + 16
+        inc_w = max(self.f_time.measure(t) for t in ("included", "left out")) + 16
+        right = W_PX - PAD - 8
+        for s in sessions:
+            sid = s["session_id"]
+            cy = y + row / 2
+            color = "#" + w.accent(s.get("color") or w.GREY, self.mode)
+            c.create_oval(x0, cy - 5, x0 + 10, cy + 5, fill=color, outline=color)
+            label_w = right - inc_w - big_w - 12 - (x0 + 18)
+            c.create_text(x0 + 18, cy, text=self.fit(w.display_label(s), self.f_sub, label_w),
+                          anchor="w", fill=th["fg"], font=self.f_sub)
+            included = sid not in st["exclude"]
+            self.chip(right - inc_w - 6 - big_w, cy, "big", st["big"] == sid, f"opt:big:{sid}", th, big_w)
+            self.chip(right - inc_w, cy, "included" if included else "left out", included,
+                      f"opt:inc:{sid}", th, inc_w)
+            y += row
+        c.create_line(PAD + 8, y + 6, W_PX - PAD - 8, y + 6, fill=mix(th["bg"], th["fg"], 0.15))
+        return y + 12
+
+    def option_click(self, tag):
+        """Apply one options chip, then arrange again."""
+        _, kind, value = tag.split(":", 2)
+        st = w.arrange_settings()
+        if kind == "layout":
+            w.save_arrange(layout=value)
+        elif kind == "side":
+            w.save_arrange(side=value)
+        elif kind == "big":
+            if st["big"] == value:
+                w.save_arrange(big=None)
+            else:
+                w.save_arrange(big=value, layout="focus")   # the big slot only exists there
+        elif kind == "inc":
+            w.toggle_exclude(value)
+        self.last_key = None
+        self.arrange()
+
+    def toggle_options(self):
+        self.options_open = not self.options_open
+        self.last_key = None
+
+    # ---- arranging Terminal windows ----
+    def arrange(self):
+        """Tile every included session's Terminal window on the panel's screen and
+        dock the panel beside them. The AppleScript runs off the UI thread; tick
+        moves the panel when it is done."""
+        if self.arranging:
+            return
+        self.arranging = True
+        self.last_key = None                    # redraw the button as "arranging"
+        sessions = list(self.sessions)
+        settings = w.arrange_settings()
+        cx = self.root.winfo_x() + W_PX // 2
+        cy = self.root.winfo_y() + self.root.winfo_height() // 2
+
+        def work():
+            try:
+                screens = w.parse_screens(osascript(SCREENS_JXA, lang="JavaScript"))
+                if not screens:                 # fall back to whole displays
+                    screens = w.display_bounds()
+                screen = w.pick_screen(screens, cx, cy)
+                if not screen:
+                    log("arrange: no screen found")
+                    return
+                area, strip = w.split_area(screen, W_PX, settings["side"])
+                windows = w.arrange_plan(sessions, w.parse_tab_windows(osascript(TAB_WINDOWS_SCRIPT)),
+                                         settings)
+                rects = w.layout_rects(len(windows), area, settings["layout"])
+                if windows:
+                    osascript(w.bounds_script(list(zip(windows, rects))))
+                log(f"arrange: {len(windows)} windows, {settings['layout']}, panel {settings['side']}")
+                self.pending_anchor = (strip[0], strip[1] + strip[3])
+            except Exception as e:
+                log(f"arrange: {e!r}")
+            finally:
+                self.arranging = False
+                self.last_key = None
+        threading.Thread(target=work, daemon=True).start()
 
     def quit(self):
         self.flush_work()
@@ -465,7 +647,8 @@ class Widget:
         except Exception as e:
             log(f"command: {e!r}")
             return
-        {"show": self.show, "hide": self.hide, "quit": self.quit}.get(word, lambda: None)()
+        {"show": self.show, "hide": self.hide, "quit": self.quit,
+         "arrange": self.arrange}.get(word, lambda: None)()
 
     # ---- polling ----
     def tick(self):
@@ -473,6 +656,10 @@ class Widget:
             self.read_command()
             if not self.alive:
                 return
+            if self.pending_anchor:
+                self.anchor, self.pending_anchor = self.pending_anchor, None
+                self.save_anchor()
+                self.place()
             for s in w.mirror_claude_sessions(w.CLAUDE_SESSIONS_DIR, w.SESSIONS_DIR):
                 w.notify_mac(*w.attention_message(s))
             w.refresh_titles(w.SESSIONS_DIR)
@@ -483,7 +670,8 @@ class Widget:
             self.handle_empty(sessions)
             self.mode = w.effective_mode()
             self.count_activity(sessions)
-            key = [self.mode, w.mute_label(w.mute_until())] + [(s["session_id"], s.get("status"), w.subtitle(s), w.display_label(s),
+            key = [self.mode, self.arranging, self.options_open,
+                   self.options_open and w.arrange_settings(), w.mute_label(w.mute_until())] + [(s["session_id"], s.get("status"), w.subtitle(s), w.display_label(s),
                                   s.get("title"), s.get("task"), s.get("activity"), s.get("color"),
                                   w.project_tag(s), w.elapsed_text(s),
                                   w.agents_text(s.get("agents")), s.get("images")) for s in sessions]
@@ -554,6 +742,8 @@ class Widget:
         self.pulse_items = []
         head_h = 34
         y = head_h + PAD
+        if self.options_open:
+            y = self.draw_options(y - 4, sessions, th)
         if not sessions:
             c.create_text(W_PX / 2, y + CARD_H / 2, text="nothing running", fill=th["dim"], font=self.f_sub)
             y += CARD_H
@@ -565,9 +755,11 @@ class Widget:
         c.tag_lower("panel")
         # Hovering the header shows today's stats. The target needs a real fill: Tk
         # only finds an unfilled rectangle under the pointer on its outline.
-        c.create_rectangle(RADIUS, 2, W_PX - 160, head_h, fill=th["bg"], outline="", tags=("stats",))
+        label_w = self.f_title.measure("claude")
+        c.create_rectangle(RADIUS, 2, PAD + 14 + label_w, head_h, fill=th["bg"], outline="", tags=("stats",))
         c.create_text(PAD + 8, head_h / 2, text="claude", anchor="w", fill=th["dim"], font=self.f_title,
                       tags=("stats",))
+        self.draw_arrange(c, th, PAD + 20 + label_w, head_h / 2)
         self.draw_mute(c, th, W_PX - PAD - 30, head_h / 2)
         c.create_text(W_PX - PAD - 8, head_h / 2, text="×", anchor="e", fill=th["dim"],
                       font=self.f_close, tags=("close",))

@@ -144,7 +144,7 @@ def test_cmd_name_sets_override_by_tty(tmp_path):
 
 
 def test_cmd_show_hide_quit_write_command_file(tmp_path):
-    for word in ("show", "hide", "quit"):
+    for word in ("show", "hide", "quit", "arrange"):
         ss.cmd([word], sessions_dir=str(tmp_path / "s"), widget_dir=str(tmp_path), tty=None)
         assert (tmp_path / "command").read_text() == word
 
