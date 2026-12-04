@@ -144,7 +144,7 @@ def test_cmd_name_sets_override_by_tty(tmp_path):
 
 
 def test_cmd_show_hide_quit_write_command_file(tmp_path):
-    for word in ("show", "hide", "quit"):
+    for word in ("show", "hide", "quit", "arrange"):
         ss.cmd([word], sessions_dir=str(tmp_path / "s"), widget_dir=str(tmp_path), tty=None)
         assert (tmp_path / "command").read_text() == word
 
@@ -480,3 +480,34 @@ def test_prompts_are_counted_for_daily_stats(tmp_path):
 def test_hooks_record_which_installed_copy_they_run_from(tmp_path):
     s, _ = run(tmp_path, {"hook_event_name": "UserPromptSubmit", "session_id": "s1", "prompt": "hi", "cwd": "/x"})
     assert s["code_dir"] == w.CODE_DIR
+
+
+def test_read_image_records_figure_without_changing_status(tmp_path, monkeypatch):
+    run(tmp_path, {"hook_event_name": "SessionStart", "session_id": "s1", "cwd": "/x/proj"})
+    run(tmp_path, {"hook_event_name": "Stop", "session_id": "s1"})
+    monkeypatch.setattr(w.time, "time", lambda: 1234)
+    new, calls = run(tmp_path, {"hook_event_name": "PostToolUse", "session_id": "s1",
+                                "tool_name": "Read", "tool_input": {"file_path": "/x/plots/figure.PNG"}})
+    assert new["images"] == [{"path": "/x/plots/figure.PNG", "t": 1234}]
+    assert new["status"] == "needs_input"
+    assert calls == []
+    assert w.load_session(str(tmp_path / "sessions"), "s1") == new
+
+    def unexpected_write(*args, **kwargs):
+        raise AssertionError("non-image Read must not write")
+
+    monkeypatch.setattr(w, "write_session", unexpected_write)
+    result, calls = run(tmp_path, {"hook_event_name": "PostToolUse", "session_id": "s1",
+                                   "tool_name": "Read", "tool_input": {"file_path": "/x/main.py"}})
+    assert result is None and calls == []
+    assert w.load_session(str(tmp_path / "sessions"), "s1") == new
+
+
+def test_read_preserves_permission_completion_rule(tmp_path):
+    for path in ("/x/figure.png", "/x/main.py"):
+        run(tmp_path, {"hook_event_name": "SessionStart", "session_id": "s1", "cwd": "/x/proj"})
+        run(tmp_path, {"hook_event_name": "Notification", "session_id": "s1",
+                       "notification_type": "permission_prompt"})
+        new, _ = run(tmp_path, {"hook_event_name": "PostToolUse", "session_id": "s1",
+                               "tool_name": "Read", "tool_input": {"file_path": path}})
+        assert new["status"] == "working"

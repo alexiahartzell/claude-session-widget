@@ -18,6 +18,7 @@ Each Claude tab also gets its own background colour, and its card in the panel m
 - [Requirements](#requirements)
 - [Install](#install)
 - [Using the panel](#using-the-panel)
+- [Arranging windows](#arranging-windows)
 - [Tab colours](#tab-colours)
 - [Commands](#commands)
 - [How it works](#how-it-works)
@@ -112,6 +113,28 @@ claude plugin install session-widget@session-widget
 - **It hides itself** about thirty seconds after your last session closes.
 
 Only one panel ever runs, however many sessions you open.
+
+---
+
+## Arranging windows
+
+Click **arrange** at the top of the panel to tile your Claude sessions on one screen. Each session's Terminal window gets its own slot, and the panel docks in a strip beside them. It uses the screen the panel is on and stays clear of the menu bar and the Dock.
+
+- **Click the small arrow** beside arrange, or right-click arrange, to open the options inside the panel. Each choice applies straight away and is remembered.
+- **layout** picks a grid, one big window with the rest beside it, or side by side.
+- **panel** puts the panel on the left or the right.
+- **big** on a session's row gives it the large slot and switches to that layout. By default the large slot goes to whichever needs you first.
+- **included** on a row leaves that session out, or puts it back. Left-out windows stay where they are.
+
+Each session needs its own Terminal window. Sessions that are tabs in the same window share one slot. Windows on another Space are resized but stay on their Space. Run `/session-widget:widget arrange` to arrange from a session.
+
+The first time, macOS may ask to let the panel's Python control Terminal. Allow it, as for click-to-jump.
+
+---
+
+## Figures
+
+When Claude reads an image or PDF, its card shows a figure count. Click it to see the last 30 figures, newest first. Each entry shows the file name and parent folder. Choose one to open it in its default macOS app.
 
 ---
 
@@ -220,6 +243,7 @@ Run these inside any Claude Code session:
 | `/session-widget:widget show` | Show the panel. |
 | `/session-widget:widget hide` | Hide the panel until a session needs you. |
 | `/session-widget:widget quit` | Close the panel completely. It restarts with your next session. |
+| `/session-widget:widget arrange` | Tile the Claude Terminal windows on the panel's screen, with the panel beside them. |
 | `/session-widget:widget name <text>` | Give the current session a custom title on its card. |
 | `/session-widget:widget name` | Clear the custom title. |
 | `/session-widget:widget mute [minutes]` | Silence macOS banners for a while, an hour by default. A hidden panel stays hidden too. Cards still pulse. |

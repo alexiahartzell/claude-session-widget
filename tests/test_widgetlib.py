@@ -1194,3 +1194,156 @@ def test_prune_keeps_copies_installed_in_the_last_two_weeks(tmp_path):
     os.utime(root / "1.0.0", (now - 20 * 86400, now - 20 * 86400))
     assert [os.path.basename(p) for p in w.prune_old_installs(str(root), now=now)] == ["1.0.0"]
     assert sorted(os.listdir(root)) == ["2.0.0", "3.0.0", "4.0.0"]
+
+
+def test_remember_image_order_and_dedupe(tmp_path):
+    a, b = str(tmp_path / "a.png"), str(tmp_path / "b.pdf")
+    first = w.remember_image(None, a, now=0)
+    assert first == [{"path": a, "t": 0}]
+    second = w.remember_image(first, b, now=1)
+    assert second == [{"path": b, "t": 1}, {"path": a, "t": 0}]
+    third = w.remember_image(second, a, now=2)
+    assert third == [{"path": a, "t": 2}, {"path": b, "t": 1}]
+    assert second == [{"path": b, "t": 1}, {"path": a, "t": 0}]
+    assert third is not second
+
+
+def test_remember_image_absolute_path(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert w.remember_image([], "plot.png", now=1) == [
+        {"path": str(tmp_path / "plot.png"), "t": 1}]
+
+
+def test_remember_image_cap():
+    images = None
+    for i in range(35):
+        images = w.remember_image(images, f"/plots/{i}.png", now=i)
+    assert len(images) == 30
+    assert [image["t"] for image in images] == list(range(34, 4, -1))
+
+
+@pytest.mark.parametrize("ext", [".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".pdf", ".tif", ".tiff"])
+def test_is_image_path(ext):
+    assert w.is_image_path("/plots/figure" + ext)
+    assert w.is_image_path("/plots/figure" + ext.upper())
+
+
+@pytest.mark.parametrize("path", [None, "", "/code/main.py", "/plots/a.png.txt", "/plots/a.png/folder"])
+def test_is_image_path_rejects_other_files(path):
+    assert not w.is_image_path(path)
+
+
+def test_images_text():
+    assert w.images_text(None) == ""
+    assert w.images_text([]) == ""
+    assert w.images_text([{"path": "/a.png", "t": 1}]) == "1 figure"
+    assert w.images_text([{"path": f"/{i}.png", "t": i} for i in range(3)]) == "3 figures"
+
+
+# ---- arranging Terminal windows ----
+
+def test_arrange_settings_defaults_and_save(tmp_path):
+    p = str(tmp_path / "config.json")
+    assert w.arrange_settings(p) == {"layout": "grid", "big": None, "exclude": [], "side": "right"}
+    w.save_arrange(p, layout="focus", big="s2", side="left")
+    st = w.arrange_settings(p)
+    assert (st["layout"], st["big"], st["side"]) == ("focus", "s2", "left")
+
+
+def test_arrange_settings_ignores_unknown_values(tmp_path):
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps({"arrange_layout": "spiral", "arrange_side": "top"}))
+    st = w.arrange_settings(str(p))
+    assert (st["layout"], st["side"]) == ("grid", "right")
+
+
+def test_toggle_exclude_round_trip(tmp_path):
+    p = str(tmp_path / "config.json")
+    assert w.toggle_exclude("s1", p) is True
+    assert w.arrange_settings(p)["exclude"] == ["s1"]
+    assert w.toggle_exclude("s1", p) is False
+    assert w.arrange_settings(p)["exclude"] == []
+
+
+def test_parse_screens_flips_to_top_left_and_drops_menu_bar():
+    # main 1512x982 with a 37 px menu bar and a 60 px Dock; a second screen above it
+    text = "0,0,1512,982,0,60,1512,885\n0,982,1920,1080,0,982,1920,1055\n"
+    assert w.parse_screens(text) == [(0, 37, 1512, 885), (0, -1055, 1920, 1055)]
+    assert w.parse_screens("") == []
+
+
+def test_parse_tab_windows():
+    text = "101\t/dev/ttys001\n101\t/dev/ttys002\n7\t/dev/ttys009\njunk\n"
+    assert w.parse_tab_windows(text) == {"/dev/ttys001": 101, "/dev/ttys002": 101, "/dev/ttys009": 7}
+
+
+def test_pick_screen():
+    screens = [(0, 37, 1512, 885), (1512, 0, 1920, 1080)]
+    assert w.pick_screen(screens, 2000, 500) == screens[1]
+    assert w.pick_screen(screens, -50, -50) == screens[0]
+    assert w.pick_screen([], 0, 0) is None
+
+
+def test_split_area_reserves_a_strip_for_the_panel():
+    area, strip = w.split_area((0, 0, 1500, 900), 380, "right", gap=8)
+    assert area == (0, 0, 1112, 900)
+    assert strip == (1112, 8, 380, 884)
+    area, strip = w.split_area((0, 0, 1500, 900), 380, "left", gap=8)
+    assert area == (388, 0, 1112, 900)
+    assert strip == (8, 8, 380, 884)
+
+
+def _no_overlap(rects):
+    for i, a in enumerate(rects):
+        for b in rects[i + 1:]:
+            assert a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1], (a, b)
+
+
+@pytest.mark.parametrize("layout", ["grid", "focus", "columns"])
+@pytest.mark.parametrize("n", [1, 2, 3, 4, 5, 7])
+def test_layout_rects_fit_inside_and_do_not_overlap(layout, n):
+    area = (0, 0, 1100, 900)
+    rects = w.layout_rects(n, area, layout, gap=8)
+    assert len(rects) == n
+    for l, t, r, b in rects:
+        assert 8 <= l < r <= 1092 and 8 <= t < b <= 892
+    _no_overlap(rects)
+
+
+def test_grid_stretches_the_short_last_row():
+    rects = w.layout_rects(3, (0, 0, 1016, 816), "grid", gap=8)
+    assert [r[1] for r in rects] == [8, 8, 412]           # two on top, one below
+    assert rects[2][0] == 8 and rects[2][2] == 1008       # full width
+
+
+def test_focus_gives_the_first_slot_most_of_the_width():
+    rects = w.layout_rects(3, (0, 0, 1016, 816), "focus", gap=8)
+    big, a, b = rects
+    assert big[2] - big[0] > 1.4 * (a[2] - a[0])          # a 60 to 40 split
+    assert a[0] == b[0] and a[1] < b[1]                    # the rest stack beside it
+    assert w.layout_rects(1, (0, 0, 1016, 816), "focus", gap=8) == [(8, 8, 1008, 808)]
+
+
+def test_arrange_plan_orders_big_first_skips_excluded_and_dedupes_windows():
+    sessions = [{"session_id": "a", "tty": "/dev/ttys001"},
+                {"session_id": "b", "tty": "/dev/ttys002"},
+                {"session_id": "c", "tty": "/dev/ttys003"},
+                {"session_id": "d", "tty": "/dev/ttys004"},
+                {"session_id": "e", "tty": None}]
+    tabs = {"/dev/ttys001": 10, "/dev/ttys002": 20, "/dev/ttys003": 10, "/dev/ttys004": 40}
+    plan = w.arrange_plan(sessions, tabs, {"big": "d", "exclude": ["b"]})
+    assert plan == [40, 10]
+
+
+def test_bounds_script_moves_and_raises_each_window():
+    s = w.bounds_script([(10, (8, 45, 500, 400)), (20, (508, 45, 1000, 400))])
+    assert "set bounds of window id 10 to {8, 45, 500, 400}" in s
+    assert "set miniaturized of window id 20 to false" in s
+    assert s.index("set index of window id 20") < s.index("set index of window id 10")
+    assert s.strip().endswith("end tell")
+
+
+def test_bounds_script_corrects_overshoot_once():
+    s = w.bounds_script([(10, (8, 45, 500, 400))])
+    assert "set actual to bounds of window id 10" in s
+    assert "set bounds of window id 10 to {8 - dl, 45 - dt, 500 - dr, 400 - db}" in s
